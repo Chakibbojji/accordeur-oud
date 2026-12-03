@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1b120d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Oud">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<title>Accordeur d'oud</title>
+<style>
+/* Simple : un cadran, six chœurs. Noyer, nacre, turquoise = juste, corail = faux. */
+:root{--bg:#1b120d;--panel:#26190f;--line:#3d2a1c;--ink:#f3e9d8;--muted:#b49f84;--ok:#2ec4b6;--off:#ef6f5e}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,sans-serif;
+  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);-webkit-user-select:none;user-select:none}
+.app{max-width:480px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:18px;min-height:100%}
+header{display:flex;align-items:center;justify-content:space-between}
+h1{font-size:20px;font-weight:600;margin:0}
+button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:14px;min-height:44px;padding:0 14px;cursor:pointer}
+.dial{text-align:center;padding-top:8px}
+.dial svg{width:100%;height:auto;display:block}
+#needle{transition:transform .09s linear;transform-origin:160px 176px}
+.note{font-size:88px;font-weight:600;line-height:1;margin-top:-4px}
+.hint{margin-top:10px;font-size:20px;min-height:28px}
+.ct{color:var(--muted);font-variant-numeric:tabular-nums;margin-top:4px}
+.dial.in .note,.dial.in .hint{color:var(--ok)}
+.dial.lo .hint,.dial.hi .hint{color:var(--off)}
+.dial.idle .note{color:#6d5945}
+.courses{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin-top:auto}
+.c{display:flex;flex-direction:column;align-items:center;padding:12px 0;min-height:84px;position:relative}
+.c small{font-size:12px;color:var(--muted)}
+.c strong{font-size:18px;font-weight:600}
+.c.on{border-color:var(--ink);background:#3a281a}
+.c.done::after{content:"";position:absolute;top:7px;right:7px;width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.foot{font-size:13px;color:var(--muted);text-align:center;margin:0}
+.start{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px}
+.start div{max-width:340px;text-align:center}
+.start p{color:var(--muted)}
+.big{background:var(--ok);color:#06231f;border:0;font-weight:600;min-height:56px;width:100%;font-size:18px}
+.err{color:var(--off)}
+@media (prefers-reduced-motion:reduce){#needle{transition:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Accordeur d'oud</h1>
+    <button id="grave">6e chœur : Do</button>
+  </header>
+
+  <section class="dial idle" id="dial" aria-live="polite">
+    <svg viewBox="0 0 320 190" aria-hidden="true">
+      <g id="ticks"></g>
+      <g id="needle"><line x1="160" y1="176" x2="160" y2="46" stroke="#f3e9d8" stroke-width="3" stroke-linecap="round"/></g>
+      <polygon id="star" transform="translate(160 176)" fill="#f3e9d8" stroke="#1b120d" stroke-width="1.5"/>
+    </svg>
+    <div class="note" id="note">—</div>
+    <div class="hint" id="hint">Joue une corde</div>
+    <div class="ct" id="ct">&nbsp;</div>
+  </section>
+
+  <div class="courses" id="courses"></div>
+  <p class="foot">Appuie sur un chœur pour entendre sa note.</p>
+</div>
+
+<div class="start" id="start">
+  <div>
+    <h2>Accordeur d'oud</h2>
+    <p>L'application écoute ton oud par le micro. Rien n'est enregistré.</p>
+    <button class="big" id="go">Commencer</button>
+    <p class="err" id="err"></p>
+  </div>
+</div>
+
+<script src="dsp.js"></script>
+<script>
+{
+const NAMES=['Do','Do♯','Ré','Mi♭','Mi','Fa','Fa♯','Sol','Sol♯','La','Si♭','Si'];
+const $=id=>document.getElementById(id);
+let reGrave=false;try{reGrave=localStorage.getItem('oud.re')==='1'}catch(e){}
+// du grave à l'aigu : Do Fa La Ré Sol Do  (ou Ré Sol La Ré Sol Do)
+const notes=()=>reGrave?[38,43,45,50,55,60]:[36,41,45,50,55,60];
+const freq=m=>440*Math.pow(2,(m-69)/12);
+const nm=m=>NAMES[m%12];
+let hit=-1,done=[];
+
+// rosace à 8 branches + graduations
+{let p=[];for(let i=0;i<16;i++){const a=i*Math.PI/8,r=i%2?8:15;p.push(r*Math.cos(a)+','+r*Math.sin(a))}$('star').setAttribute('points',p.join(' '));
+ let g='';for(let c=-50;c<=50;c+=5){const a=(c*1.2-90)*Math.PI/180,maj=c%25===0,r1=maj?116:124;
+  g+=`<line x1="${160+r1*Math.cos(a)}" y1="${176+r1*Math.sin(a)}" x2="${160+134*Math.cos(a)}" y2="${176+134*Math.sin(a)}" stroke="${Math.abs(c)<=5?'#2ec4b6':'#8a7358'}" stroke-width="${maj||Math.abs(c)<=5?3:1.4}" stroke-linecap="round"/>`}
+ $('ticks').innerHTML=g}
+
+function render(){
+  const m=notes();
+  $('courses').innerHTML=m.map((x,i)=>`<button class="c${i===hit?' on':''}${done[i]?' done':''}" data-i="${i}"><small>${6-i}</small><strong>${nm(x)}</strong></button>`).join('');
+  $('grave').textContent='6e chœur : '+nm(m[0]);
+}
+$('grave').onclick=()=>{reGrave=!reGrave;try{localStorage.setItem('oud.re',reGrave?'1':'0')}catch(e){}done=[];render()};
+$('courses').addEventListener('click',e=>{const b=e.target.closest('.c');if(b)play(notes()[+b.dataset.i])});
+
+// ---------- écoute ----------
+let ac,an,buf;
+$('go').onclick=async()=>{
+  try{
+    ac=new (window.AudioContext||window.webkitAudioContext)();await ac.resume();
+    const s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    const src=ac.createMediaStreamSource(s),hp=ac.createBiquadFilter();hp.type='highpass';hp.frequency.value=45;
+    an=ac.createAnalyser();an.fftSize=4096;buf=new Float32Array(4096);
+    src.connect(hp);hp.connect(an);
+    $('start').style.display='none';
+    try{await navigator.wakeLock.request('screen')}catch(e){}
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){ac.resume();try{navigator.wakeLock.request('screen')}catch(e){}}});
+    setInterval(tick,45);
+  }catch(e){
+    $('err').textContent=location.protocol==='https:'
+      ?"Micro refusé. Autorise-le dans Réglages › Safari › Micro, puis réessaie."
+      :"Le micro demande une adresse https : ouvre l'app depuis son lien GitHub Pages.";
+  }
+};
+
+let hist=[],shown=null,last=0,inSince=0;
+function tick(){
+  an.getFloatTimeDomainData(buf);
+  const now=performance.now();
+  const r=DSP.rms(buf)>0.006?DSP.yin(buf,ac.sampleRate,50,420,0.12):null;
+  if(r&&r.conf>0.82){hist.push(r.f);if(hist.length>5)hist.shift();last=now;show(hist.slice().sort((a,b)=>a-b)[hist.length>>1],now)}
+  else if(now-last>900){hist=[];shown=null;idle()}
+}
+function show(f,now){
+  const m=notes();let i=0,best=1e9;
+  m.forEach((x,k)=>{const c=Math.abs(Math.log2(f/freq(x)));if(c<best){best=c;i=k}});
+  if(i!==hit){hit=i;shown=null;render()}
+  const cents=1200*Math.log2(f/freq(m[i]));
+  shown=shown==null?cents:shown+(cents-shown)*0.45;
+  const c=shown;
+  $('needle').style.transform=`rotate(${Math.max(-50,Math.min(50,c))*1.2}deg)`;
+  $('note').textContent=nm(m[i]);
+  $('ct').textContent=(c>0?'+':'')+c.toFixed(0)+' cents';
+  const d=$('dial');d.classList.remove('idle','in','lo','hi');
+  if(Math.abs(c)<=4){d.classList.add('in');$('hint').textContent='Juste';
+    if(!inSince)inSince=now;if(now-inSince>600&&!done[i]){done[i]=true;render()}}
+  else{inSince=0;d.classList.add(c<0?'lo':'hi');$('hint').textContent=c<0?'Trop bas · serre':'Trop haut · desserre'}
+}
+function idle(){
+  const d=$('dial');if(d.classList.contains('idle'))return;
+  d.classList.remove('in','lo','hi');d.classList.add('idle');
+  $('needle').style.transform='rotate(0deg)';$('note').textContent='—';$('hint').textContent='Joue une corde';$('ct').innerHTML='&nbsp;';
+  inSince=0;hit=-1;render();
+}
+
+// note de référence : corde pincée
+async function play(m){
+  ac=ac||new (window.AudioContext||window.webkitAudioContext)();await ac.resume();
+  const sr=ac.sampleRate,P=sr/freq(m),len=Math.floor(sr*2.5),b=ac.createBuffer(1,len,sr);
+  b.getChannelData(0).set(DSP.ks(P,len));
+  const s=ac.createBufferSource();s.buffer=b;s.playbackRate.value=(Math.floor(P-0.5)+0.5)/P;
+  s.connect(ac.destination);s.start();
+}
+
+render();
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+</script>
+</body>
+</html>
